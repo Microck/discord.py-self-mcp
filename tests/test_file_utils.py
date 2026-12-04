@@ -770,64 +770,10 @@ class TestRemovedInternals:
             assert not hasattr(file_utils, name), name
 
 
-class TestUncIntegration:
-    """The network rules wired into the real validation path.
-
-    The lexical decisions themselves live in test_path_rules.py; what matters here
-    is that validation reaches them before anything can contact a server.
-    os.path.realpath() on a UNC path was measured blocking for 47 seconds on a
-    routable but dead address, which one tool request is enough to trigger.
-    """
-
-    SHARE = "\\\\fileserv\\reports"
-
-    @pytest.fixture
-    def windows_rules(self, monkeypatch):
-        """Evaluate the rules as a Windows host would, on any platform.
-
-        UNC paths have no POSIX meaning, so these assertions are only about the
-        Windows branch. Turning the branch on rather than skipping off keeps the
-        checks running on the Linux runner that the CI uses.
-        """
+class TestNetworkShareValidation:
+    def test_configured_share_is_not_an_allowed_root(self, monkeypatch):
         monkeypatch.setattr(path_rules, "ON_WINDOWS", True)
-        monkeypatch.setattr(path_rules, "_pathmod", ntpath)
-
-    @pytest.fixture
-    def no_resolution(self, monkeypatch):
-        """Any resolution attempt is a failure, not merely a slow call."""
-
-        def never(path):
-            raise AssertionError(f"must not resolve a network path: {path}")
-
-        monkeypatch.setattr(file_utils, "_realpath", never)
-
-    def test_resolve_helper_returns_the_share_as_written(self, windows_rules, no_resolution):
-        target = self.SHARE + "\\q3.xlsx"
-        resolved, error = file_utils._resolve_for_upload(target, [self.SHARE])
-        assert error is None
-        assert resolved == target
-
-    def test_a_mixed_separator_share_is_not_resolved(self, monkeypatch, no_resolution):
-        # Windows reads a mixed leading pair as UNC too, so it must be caught by
-        # the same branch rather than falling through to the local resolver
-        monkeypatch.setattr(path_rules, "ON_WINDOWS", True)
-        error = file_utils._resolve_for_upload(
-            "\\/fileserv\\reports\\q3.xlsx", [self.SHARE]
-        )[1]
-        assert error is None or "outside the directories" in error
-
-    def test_configured_share_is_kept_as_written(self, monkeypatch, windows_rules, no_resolution):
-        monkeypatch.setenv("UPLOAD_DIRS", self.SHARE)
-        assert file_utils._upload_roots() == [self.SHARE]
-
-    @pytest.mark.parametrize("component", ["..", ".. ", "reports.", "reports "])
-    def test_ambiguous_share_root_is_dropped(self, monkeypatch, windows_rules, no_resolution, component):
-        monkeypatch.setenv("UPLOAD_DIRS", self.SHARE + "\\" + component + "\\reports")
-        assert file_utils._upload_roots() == []
-
-    def test_a_bare_server_is_not_accepted_as_a_root(self, monkeypatch, windows_rules, no_resolution):
-        # it would authorise every share on that server
-        monkeypatch.setenv("UPLOAD_DIRS", "\\\\fileserv")
+        monkeypatch.setenv("UPLOAD_DIRS", r"\\fileserv\reports")
         assert file_utils._upload_roots() == []
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows path semantics")
@@ -851,5 +797,5 @@ class TestUncIntegration:
         elapsed = time.monotonic() - started
 
         assert error is not None, spelling
-        assert "outside the directories" in error, spelling
+        assert "Network share" in error, spelling
         assert elapsed < 2, f"{spelling} took {elapsed:.1f}s, so a resolve happened"

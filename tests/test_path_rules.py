@@ -80,76 +80,21 @@ class TestWindowsQualification:
         assert path_rules.path_shape_error("") == "file_paths contains an empty path"
 
 
-class TestUncDetection:
+class TestNetworkShareRefusal:
     @pytest.mark.parametrize(
         "path",
         [
             r"\\fileserv\reports\f.txt",
             r"//fileserv/reports/f.txt",
-            r"\/fileserv\reports\f.txt",  # mixed pair: Windows reads this as UNC
+            r"\/fileserv\reports\f.txt",
             r"/\fileserv/reports/f.txt",
         ],
     )
-    def test_every_separator_pair_is_recognised(self, as_windows, path):
-        # a spelling that reaches realpath would contact the server, and a dead
-        # address was measured blocking for 47 seconds
-        assert path_rules._is_unc_path(path) is True
+    def test_every_windows_share_spelling_is_refused(self, as_windows, path):
+        assert "Network share" in path_rules.path_shape_error(path)
 
-    def test_a_single_leading_separator_is_not_unc(self, as_windows):
-        assert path_rules._is_unc_path("\\notes.txt") is False
-
-    def test_posix_never_treats_a_pair_as_unc(self, as_posix):
-        assert path_rules._is_unc_path("//fileserv/reports/f.txt") is False
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            r"\\fileserv\reports\q3.xlsx",
-            r"\/fileserv\reports\q3.xlsx",
-            r"//fileserv/reports/q3.xlsx",
-        ],
-    )
-    def test_mixed_and_forward_spellings_confine_alike(self, as_windows, path):
-        share = r"\\fileserv\reports"
-        assert path_rules.check_unc_confinement(path, [share]) is None
-
-    def test_a_sibling_share_is_refused(self, as_windows):
-        error = path_rules.check_unc_confinement(
-            r"\\fileserv\secrets\k.txt", [r"\\fileserv\reports"]
-        )
-        assert error is not None
-        assert "outside the directories" in error
-
-    @pytest.mark.parametrize("component", ["..", ".. ", "report.", "report "])
-    def test_ambiguous_components_are_refused(self, as_windows, component):
-        error = path_rules.check_unc_confinement(
-            rf"\\fileserv\reports\{component}\file.txt", [r"\\fileserv\reports"]
-        )
-        assert error is not None
-        assert "'..'" in error
-
-    def test_a_local_root_does_not_authorise_a_network_share(self, as_windows):
-        # the operator allowed a directory, not the machine hosting it
-        assert (
-            path_rules.check_unc_confinement(
-                r"\\fileserv\reports\q3.xlsx", [r"C:\uploads"]
-            )
-            is not None
-        )
-
-    def test_a_share_name_may_contain_double_dots(self, as_windows):
-        share = r"\\fileserv\reports..archive"
-        assert path_rules.check_unc_confinement(share + r"\f.txt", [share]) is None
-
-
-class TestUncRootShape:
-    def test_a_bare_server_is_not_a_usable_root(self):
-        # "\\fileserv" alone would authorise every share on that server
-        assert path_rules._is_unc_root_of_at_least_a_share(r"\\fileserv") is False
-        assert path_rules._is_unc_root_of_at_least_a_share(r"\\fileserv\reports")
-
-    def test_a_mixed_pair_server_is_still_bare(self):
-        assert path_rules._is_unc_root_of_at_least_a_share(r"\/fileserv") is False
+    def test_posix_does_not_treat_a_pair_as_unc(self, as_posix):
+        assert path_rules.path_shape_error("//fileserv/reports/f.txt") is None
 
 
 class TestDisplayNames:
@@ -177,15 +122,9 @@ class TestContainment:
     def test_the_filesystem_root_matches_its_children(self, as_posix):
         assert path_rules._is_within("/etc/passwd", "/")
 
-    def test_unc_containment_is_case_insensitive(self, as_windows):
-        assert path_rules._is_within_unc(
-            r"\\FILESERV\Reports\q3.xlsx", r"\\fileserv\reports"
-        )
-
-    def test_unc_sibling_prefix_is_not_inside(self, as_windows):
-        assert not path_rules._is_within_unc(
-            r"\\fileserv\reports-private\f.txt", r"\\fileserv\reports"
-        )
+    def test_windows_case_distinct_directories_are_not_the_same_root(self, as_windows):
+        assert path_rules._is_within(r"C:\Uploads\a.txt", r"C:\Uploads")
+        assert not path_rules._is_within(r"C:\uploads\a.txt", r"C:\Uploads")
 
 
 class TestNoThirdPartyImports:
@@ -256,17 +195,4 @@ class TestWindowsRulesDoNotFollowTheHost:
         # in scope here: a fully qualified path must not be refused as ambiguous
         assert (
             path_rules.path_qualification_error(r"C:\uploads\f.txt") is None
-        )
-
-    def test_unc_containment_is_still_windows_shaped(self, windows_on_posix_module):
-        # posixpath.normcase folds nothing and posixpath.sep is "/", so a host
-        # module here would let a sibling share through and reject a real child
-        assert path_rules.check_unc_confinement(
-            r"\\FILESERV\Reports\q3.xlsx", [r"\\fileserv\reports"]
-        ) is None
-        assert (
-            path_rules.check_unc_confinement(
-                r"\\fileserv\reports-private\f.txt", [r"\\fileserv\reports"]
-            )
-            is not None
         )

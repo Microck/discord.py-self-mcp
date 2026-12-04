@@ -406,8 +406,8 @@ Optional env var:
 
 `send_message` and `send_thread_message` accept `file_paths`, an array of absolute paths to local files, so a
 model can hand back a generated spreadsheet, image or log alongside its reply. Uploads are **off until you
-enable them**: set `UPLOAD_DIRS` first, or every request that includes `file_paths` is refused. Plain text
-sends are unaffected.
+enable them**. Set `UPLOAD_DIRS` and use stdio or the authenticated local CLI daemon. The loopback HTTP
+endpoint does not accept local files. Plain text sends are unaffected.
 
 ```
 UPLOAD_DIRS=/tmp/uploads:/srv/reports
@@ -447,25 +447,14 @@ in the server environment or the Python installation's own `.env`. A project's w
 grant upload access. Use fully qualified directory names and separate them with `:` on POSIX or `;` on
 Windows. Uploads are disabled by default. Local roots must exist.
 
-Paths are resolved through symlinks before the containment check and re-resolved immediately before the file
-is opened, so a `..` or a link placed inside an allowed directory cannot reach outside it. Each file is then
-read into memory, bounded by the size limits, and handed to Discord from that buffer, so no file descriptor is
-held open for the duration of the upload. Up to two attachment batches can be in flight per server
-process. Each takes its message rate-limit slot after the read, immediately before sending.
+The server resolves symlinks before checking the directory and checks again before opening the file.
+Up to two attachment batches can be in flight per server process.
 
-`UPLOAD_DIRS` can also name a Windows network share such as `\\fileserv\reports`. UNC paths are checked
-as written before accessing the share. A bare server, UNC components ending in a period or space, Windows
-device prefixes and drive-relative paths are refused. A drive-qualified path on a mapped drive or behind
-a network-backed junction can still contact a server during local path resolution. File checks and reads
-run on worker threads so an offline share can delay the upload while the Discord gateway keeps running.
+On Windows, use local paths. UNC shares, device prefixes, and drive-relative paths are refused. Resolving a
+mapped drive or network-backed junction can still contact its server before the file is refused.
 
-Name only shares you control. Opening a file on an approved share follows links and reparse points there,
-including any that lead outside the configured tree.
-
-This is a permission boundary, not a sandbox. Whoever sets `UPLOAD_DIRS` is trusted, and the directory should
-be writable only by people who are: a local process able to rename a checked directory in the instant before
-it is opened could still redirect a read, and on Windows a case-sensitive directory can make two roots that
-differ only by case distinct while the comparison folds them together.
+Use an upload directory that only trusted users and processes can write to. This check is not a sandbox:
+a process that can replace a checked directory just before the file is opened can redirect the read.
 
 ### attachment access
 

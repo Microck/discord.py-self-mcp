@@ -12,19 +12,49 @@ from discord_py_self_mcp.bot import client
 from discord_py_self_mcp.logging_utils import log_to_stderr, mask_secret
 from discord_py_self_mcp.tools import registry
 
-app = Server("discord-selfbot-mcp")
+_HTTP_MESSAGE_DESCRIPTIONS = {
+    "send_message": "Send a text message to a channel",
+    "send_thread_message": "Send a text message to a thread",
+}
 
 
-@app.list_tools()
-async def list_tools() -> list[Tool]:
-    return registry.get_tool_definitions()
+def _create_mcp_server(*, allow_local_uploads: bool) -> Server:
+    server = Server("discord-selfbot-mcp")
+
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        tools = registry.get_tool_definitions()
+        if allow_local_uploads:
+            return tools
+
+        http_tools = []
+        for tool in tools:
+            if tool.name in _HTTP_MESSAGE_DESCRIPTIONS:
+                properties = dict(tool.inputSchema["properties"])
+                del properties["file_paths"]
+                tool = tool.model_copy(update={
+                    "description": _HTTP_MESSAGE_DESCRIPTIONS[tool.name],
+                    "inputSchema": {**tool.inputSchema, "properties": properties},
+                })
+            http_tools.append(tool)
+        return http_tools
+
+    @server.call_tool()
+    async def call_tool(
+        name: str, arguments: dict
+    ) -> list[TextContent | ImageContent | EmbeddedResource]:
+        if (
+            not allow_local_uploads
+            and name in _HTTP_MESSAGE_DESCRIPTIONS
+            and "file_paths" in arguments
+        ):
+            raise ValueError("Local file uploads require stdio or the local CLI daemon.")
+        return await registry.call_tool(name, arguments)
+
+    return server
 
 
-@app.call_tool()
-async def call_tool(
-    name: str, arguments: dict
-) -> list[TextContent | ImageContent | EmbeddedResource]:
-    return await registry.call_tool(name, arguments)
+app = _create_mcp_server(allow_local_uploads=True)
 
 
 async def start_discord_client() -> None:
@@ -87,7 +117,8 @@ def create_streamable_http_app(host: str = "127.0.0.1"):
         allowed_origins=allowed_origins,
     )
     session_manager = StreamableHTTPSessionManager(
-        app=app, security_settings=security_settings
+        app=_create_mcp_server(allow_local_uploads=False),
+        security_settings=security_settings,
     )
     http_app = StreamableHTTPASGIApp(session_manager)
 

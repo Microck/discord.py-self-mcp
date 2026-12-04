@@ -96,26 +96,12 @@ def _upload_roots() -> list[str]:
     for entry in raw.split(os.pathsep):
         if not entry.strip() or path_rules.path_shape_error(entry):
             continue
-        if path_rules._is_unc_path(entry):
-            # resolving a UNC root would contact that server on every request, so
-            # an operator-named share is trusted as written instead of probed
-            if path_rules._has_ambiguous_unc_component(entry):
-                continue
-            if not path_rules._is_unc_root_of_at_least_a_share(entry):
-                # a bare server would authorise every share on it
-                continue
-            roots.append(path_rules._unc_as_written(entry))
-            continue
         try:
             resolved = _realpath(entry, strict=True)
         except (OSError, ValueError):
             continue
-        if os.path.isdir(resolved):
+        if not path_rules._is_unc_path(resolved) and os.path.isdir(resolved):
             roots.append(resolved)
-        else:
-            # a configured-but-missing root is a misconfiguration, not a licence
-            # to upload anything, so it is dropped rather than trusted
-            continue
     return roots
 
 
@@ -186,17 +172,8 @@ def _missing_in_upload_dir(path: str, roots: list[str]) -> bool:
 def _resolve_for_upload(path: str, roots: list[str]) -> tuple[str | None, str | None]:
     """Resolve a caller path for reading, or explain why it may not be read.
 
-    Returns ``(path_to_open, None)`` or ``(None, error)``. Local paths are resolved
-    through symlinks and then confined; UNC paths are confined as written and never
-    resolved, because resolving one contacts its server. Both surfaces go through
-    here so the pre-flight pass and the read cannot disagree.
+    Both passes use the same check on the resolved local path.
     """
-    if path_rules._is_unc_path(path):
-        error = path_rules.check_unc_confinement(path, roots)
-        if error:
-            return None, error
-        return path_rules._unc_as_written(path), None
-
     try:
         resolved = _realpath(path, strict=True)
     except FileNotFoundError:
@@ -301,15 +278,8 @@ def build_files(file_paths) -> tuple[list, str | None]:
     open, which closes the gap between the pre-flight pass and the read for a
     stable directory tree. It is not a sandbox: a separate process that can rename
     a checked directory in the instant before the open can still redirect the read,
-    and on Windows a case-sensitive directory can make two roots that differ only
-    by case distinct while the comparison folds them together. Treat the operator
-    who sets UPLOAD_DIRS as trusted and keep the directory writable only by people
-    who are.
-
-    A network destination is the weaker case. It is confined by comparing the
-    pathname as written, because resolving it would contact its server, so a link
-    or reparse point inside an approved share is followed by the open without being
-    re-checked. Name a share only when you control it.
+    so keep the configured directory tree writable only by trusted users and
+    processes.
 
     Returns ``(files, None)`` on success or ``([], error)`` on failure.
     """
