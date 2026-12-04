@@ -1,3 +1,6 @@
+import json
+
+import httpx
 import pytest
 from mcp.server.transport_security import TransportSecurityMiddleware
 
@@ -72,3 +75,58 @@ def test_streamable_http_only_allows_loopback_hosts():
     assert main._is_loopback_host("localhost") is True
     assert main._is_loopback_host("0.0.0.0") is False
     assert main._is_loopback_host("192.168.1.10") is False
+
+
+@pytest.mark.asyncio
+async def test_http_does_not_advertise_or_dispatch_local_file_uploads(tmp_path, monkeypatch):
+    report = tmp_path / "report.txt"
+    report.write_text("example report", encoding="utf-8")
+    monkeypatch.setenv("UPLOAD_DIRS", str(tmp_path))
+
+    http_app = main.create_streamable_http_app()
+    manager = http_app.routes[0].endpoint.session_manager
+    headers = {"accept": "application/json, text/event-stream"}
+    async with manager.run(), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=http_app), base_url="http://127.0.0.1"
+    ) as client:
+        async def rpc(method, params=None):
+            payload = {"jsonrpc": "2.0", "id": 1, "method": method}
+            if params is not None:
+                payload["params"] = params
+            response = await client.post("/mcp", json=payload, headers=headers)
+            response.raise_for_status()
+            message = next(
+                json.loads(line.removeprefix("data: "))
+                for line in response.text.splitlines()
+                if line.startswith("data: ")
+            )
+            if method == "initialize":
+                headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
+            return message["result"]
+
+        initialized = await rpc("initialize", {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "upload-test", "version": "1"},
+        })
+        headers["MCP-Protocol-Version"] = initialized["protocolVersion"]
+        response = await client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "method": "notifications/initialized",
+        })
+        response.raise_for_status()
+
+        tools = {tool["name"]: tool for tool in (await rpc("tools/list"))["tools"]}
+        for name, destination in (("send_message", "channel_id"), ("send_thread_message", "thread_id")):
+            properties = tools[name]["inputSchema"]["properties"]
+            assert "file_paths" not in properties
+            assert {"content", destination} <= properties.keys()
+            result = await rpc("tools/call", {
+                "name": name,
+                "arguments": {destination: "1", "content": "", "file_paths": [str(report)]},
+            })
+            assert result["isError"]
+            assert "Local file uploads require stdio" in result["content"][0]["text"]
+
+    for tool in main.registry.get_tool_definitions():
+        if tool.name in {"send_message", "send_thread_message"}:
+            assert "file_paths" in tool.inputSchema["properties"]
