@@ -402,6 +402,60 @@ Optional env var:
 
 - `DISCRAWL_BIN` - custom path to discrawl executable. This overrides the default Microck fork lookup.
 
+### sending files
+
+`send_message` and `send_thread_message` accept `file_paths`, an array of absolute paths to local files, so a
+model can hand back a generated spreadsheet, image or log alongside its reply. Uploads are **off until you
+enable them**. Set `UPLOAD_DIRS` and use stdio or the authenticated local CLI daemon. The loopback HTTP
+endpoint does not accept local files. Plain text sends are unaffected.
+
+```
+UPLOAD_DIRS=/tmp/uploads:/srv/reports
+```
+
+```json
+{
+  "channel_id": "123456789012345678",
+  "content": "here is the report",
+  "file_paths": ["/tmp/uploads/report.xlsx", "/tmp/uploads/chart.png"]
+}
+```
+
+Notes:
+
+- paths are read from the machine running the server, so they must be absolute and reachable by it
+- pass an empty `content` with at least one file to send attachments only; it is sent as an explicit null
+  rather than an empty string, which is how the library represents a caption-less message. Whitespace counts
+  as content and is sent exactly as given
+- `file_paths` composes with `reply_to_message_id` on `send_message`, so a reply can carry files
+- a bad path in the list sends nothing at all: every path is checked before the first file is read
+- at most 10 files per message, matching Discord's own limit
+- a file may be at most `MAX_UPLOAD_BYTES`, and the files on one message may total at most
+  `MAX_UPLOAD_TOTAL_BYTES` (both inclusive). The defaults (8 MiB and 20 MiB) are deliberately conservative:
+  Discord's real per-file ceiling depends on your Nitro tier and the target server's boost level, and its
+  Create Message request is capped at 25 MiB including multipart overhead. Raising the local limits lets you
+  use a channel that accepts more, but cannot raise Discord's own ceiling
+- the limits apply to the bytes actually read, so a file that grows while it is being sent cannot exceed them
+- a successful result reports what was attached. when Discord renames a file, which it does when the
+  name collides with one already on the message, the result reports the name it kept. for example
+  `Message sent to 123456789012345678 (message_id=987) with 2 attachments: report.xlsx, chart.png`
+
+#### why uploads need to be enabled
+
+`UPLOAD_DIRS` grants callers permission to publish readable files in the named directory trees. Set it
+in the server environment or the Python installation's own `.env`. A project's working-directory `.env` cannot
+grant upload access. Use fully qualified directory names and separate them with `:` on POSIX or `;` on
+Windows. Uploads are disabled by default. Local roots must exist.
+
+The server resolves symlinks before checking the directory and checks again before opening the file.
+Up to two attachment batches can be in flight per server process.
+
+On Windows, use local paths. UNC shares, device prefixes, and drive-relative paths are refused. Resolving a
+mapped drive or network-backed junction can still contact its server before the file is refused.
+
+Use an upload directory that only trusted users and processes can write to. This check is not a sandbox:
+a process that can replace a checked directory just before the file is opened can redirect the read.
+
 ### attachment access
 
 Use `get_message_attachments` when a message contains files or images you need to inspect directly.
@@ -505,6 +559,8 @@ discord_py_self_mcp/
 ├── rate_limiter.py
 ├── tool_utils.py
 ├── cli_runtime.py
+├── file_utils.py
+├── path_rules.py
 ├── logging_utils.py
 ├── captcha/
 │   └── solver.py
@@ -552,6 +608,7 @@ python3 scripts/dcli.py send-message --channel 123 --content "Hello!"
 python3 scripts/dcli.py daemon start     # start the daemon
 python3 scripts/dcli.py daemon status    # check daemon status
 python3 scripts/dcli.py send-message --channel CHANNEL_ID --content "Hello"
+python3 scripts/dcli.py send-message --channel CHANNEL_ID --content "Report" --file /tmp/uploads/report.xlsx
 python3 scripts/dcli.py list-guilds
 python3 scripts/dcli.py read-messages --channel CHANNEL_ID --limit 20
 python3 scripts/dcli.py get-message-attachments --channel CHANNEL_ID --message MESSAGE_ID

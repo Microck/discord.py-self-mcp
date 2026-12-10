@@ -1,3 +1,10 @@
+# [1.9.0](https://github.com/Microck/discord.py-self-mcp/compare/v1.8.1...v1.9.0) (2026-12-04)
+
+
+### Features
+
+* attach local files to channel and thread messages ([#52](https://github.com/Microck/discord.py-self-mcp/pull/52)) ([356d268](https://github.com/Microck/discord.py-self-mcp/commit/356d268adae28bde17b172b36a3d843fbf30f9a0))
+
 ## [1.8.1](https://github.com/Microck/discord.py-self-mcp/compare/v1.8.0...v1.8.1) (2026-09-26)
 
 
