@@ -1,3 +1,9 @@
+## [1.9.1](https://github.com/Microck/discord.py-self-mcp/compare/v1.9.0...v1.9.1) (2026-12-10)
+
+### Bug Fixes
+
+* Load the hCaptcha solver only when needed, reducing startup memory and import time ([#51](https://github.com/Microck/discord.py-self-mcp/pull/51)).
+
 # [1.9.0](https://github.com/Microck/discord.py-self-mcp/compare/v1.8.1...v1.9.0) (2026-12-04)
 
 
