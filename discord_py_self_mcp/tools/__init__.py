@@ -1,3 +1,5 @@
+# Imports register tools in discovery order. Append new modules at the end.
+# isort: off
 from .registry import registry as registry
 from . import messages as messages
 from . import guilds as guilds
@@ -18,3 +20,4 @@ from . import profile as profile
 from . import folders as folders
 from . import overview as overview
 from . import discrawl as discrawl
+from . import lookups as lookups

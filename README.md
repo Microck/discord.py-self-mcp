@@ -195,7 +195,7 @@ powered by the robust `discord.py-self` library.
 | category | tools | description |
 |----------|-------|-------------|
 | **system** | 2 | get_user_info, list_guilds |
-| **messages** | 6 | send_message, read_messages, search_messages, edit_message, delete_message, get_message_attachments |
+| **messages** | 7 | send_message, read_messages, get_pinned_messages, search_messages, edit_message, delete_message, get_message_attachments |
 | **channels** | 3 | create_channel, delete_channel, list_channels (bulk and compact summary modes) |
 | **dms** | 2 | list_dm_channels, list_unread_dms |
 | **pings** | 2 | list_pings, mark_message_read |
@@ -204,15 +204,60 @@ powered by the robust `discord.py-self` library.
 | **presence** | 2 | set_status, set_activity |
 | **interactions** | 8 | send_slash_command, click_button, select_menu, submit_modal, list_ephemeral_messages, list_application_commands, send_user_command, send_message_command |
 | **threads** | 5 | create_thread, send_thread_message, list_active_threads, read_thread_messages, archive_thread |
-| **members** | 5 | kick_member, ban_member, unban_member, add_role, remove_role |
+| **members** | 8 | list_members, search_members, get_member_info, kick_member, ban_member, unban_member, add_role, remove_role |
 | **roles** | 6 | list_roles, get_role, create_role, edit_role, delete_role, reorder_roles |
 | **permissions** | 7 | set_role_permissions, get_channel_permissions, set_channel_permissions, patch_channel_permissions, remove_channel_permissions, set_category_permissions, inspect_effective_permissions |
 | **invites** | 3 | create_invite, list_invites, delete_invite |
-| **profile** | 1 | edit_profile |
+| **profile** | 2 | get_user_profile, edit_profile |
 | **server folders** | 6 | list_server_folders, create_server_folder, move_server_to_folder, rename_server_folder, reorder_server_folders, apply_server_folder_layout |
 | **server discovery** | 3 | get_server_overviews, sample_server_content, analyze_server_sidebar |
 | **reactions** | 2 | add_reaction, remove_reaction |
 | **discrawl** | 7 | run_discrawl, discrawl_doctor, discrawl_status, discrawl_sync, discrawl_search, discrawl_messages, discrawl_mentions |
+
+### read-only member, profile and pin lookups
+
+These tools use the current session and need no extra bot. They return JSON in
+one MCP text item on success. Pass Discord IDs as decimal strings to preserve
+precision in JavaScript clients such as Web MCP Bridge.
+
+| Tool | Example arguments |
+|---|---|
+| `list_members` | `{"guild_id":"123","include_bots":false,"order":"asc","limit":10}` |
+| `search_members` | `{"guild_id":"123","query":"ali","order":"desc"}` |
+| `get_member_info` | `{"guild_id":"123","user_id":"456"}` |
+| `get_user_profile` | `{"user_id":"456"}` |
+| `get_pinned_messages` | `{"channel_id":"789","limit":25}` |
+
+Member records include `id`, `username`, `display_name`, `global_name`, `nickname`,
+`bot`, role IDs and names, and ISO 8601 timestamps for account creation
+(`created_at`) and guild membership (`joined_at`, null if unknown).
+Search matches a case-insensitive prefix of a username, global name or guild
+display name. List and search include bots by default. Set `include_bots` to
+false to exclude them. Both sort all available matches by account creation
+time (ascending by default, `desc` for newest first), breaking ties by ID,
+then apply `limit` (1–100, default 50).
+
+Check both flags before interpreting a ranking:
+
+- `complete` describes source coverage before filtering and limiting.
+  A complete member cache needs no request. Otherwise, `discord.py-self` 2.1
+  can request offline members with Kick Members, Ban Members or Manage Roles.
+  A full request must also match Discord's reported member count, which can
+  be stale. Sidebar results are always marked incomplete because offline users
+  may be missing. Search supplements an incomplete cache with a single
+  Gateway prefix query (up to 100 matches) and reports partial coverage.
+- `truncated` indicates that more known matches exist than were returned.
+  `matched` counts known matches before limiting. `source`, `warning` and
+  `guild_member_count` explain coverage. A partial empty result cannot establish
+  absence. Use `get_member_info` for a known ID, including an offline user.
+
+Profile fields such as bio, pronouns and banner depend on visibility.
+Pins require channel visibility and message history access. They are returned
+most recently pinned first (1–100, default 50), without acknowledging them.
+The tools respect the configured action rate limiter. Member requests have a
+20-second budget and can fall back to explicitly partial cached results.
+Each tool has a 30-second deadline including rate-limit waits. Failures return
+a short text error without raw API details.
 
 ### roles and permissions
 
@@ -572,6 +617,7 @@ discord_py_self_mcp/
     ├── guilds.py
     ├── interactions.py
     ├── invites.py
+    ├── lookups.py
     ├── members.py
     ├── messages.py
     ├── permissions.py
