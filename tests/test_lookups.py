@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
+from discord.state import ConnectionState
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import TextContent
 
@@ -271,3 +272,204 @@ async def test_member_fetch_deadline_returns_cached_data(session, monkeypatch):
     result = await call("list_members", guild_id="1")
     assert not result["complete"] and "timed out" in result["warning"]
     assert result["matched"] == 1
+
+
+class _StatefulGuild:
+    def __init__(self, state, *, guild_id=1, cached_members=None, member_count=2, me=None):
+        self.id = guild_id
+        self.unavailable = False
+        self.chunked = False
+        self.members = list(cached_members or [])
+        self.member_count = member_count
+        self.me = me
+        self._state = state
+        self._query_hook = None
+
+    async def fetch_members(self, **kwargs):
+        return await discord.Guild.fetch_members(self, **kwargs)
+
+    async def query_members(self, **kwargs):
+        if self._query_hook is not None:
+            return await self._query_hook(**kwargs)
+        return []
+
+
+def _make_privileged_guild(loop, chunker, *, cached_members=None, member_count=2, me="default"):
+    state = object.__new__(ConnectionState)
+    state.loop = loop
+    state.user = NS(id=999)
+    state._chunk_requests = {}
+    state._scrape_requests = {}
+    state.is_guild_evicted = lambda _guild: False
+    state.chunker = chunker
+    resolved_me = (
+        NS(guild_permissions=discord.Permissions(manage_roles=True))
+        if me == "default"
+        else me
+    )
+    guild = _StatefulGuild(
+        state,
+        cached_members=cached_members if cached_members is not None else [member(9, "Cached")],
+        member_count=member_count,
+        me=resolved_me,
+    )
+    state._get_guild = lambda gid: guild if gid == guild.id else None
+    return guild, state
+
+
+async def test_privileged_fetch_timeout_retires_abandoned_request_for_retry(
+    session, monkeypatch
+):
+    loop = asyncio.get_running_loop()
+    sent_nonces = []
+    reply_members = [member(2, "Two"), member(3, "Three")]
+
+    async def chunker(guild_ids, *, nonce, **_kwargs):
+        sent_nonces.append(nonce)
+        if len(sent_nonces) == 2:
+            loop.call_soon(
+                state.process_chunk_requests, guild.id, nonce, reply_members, True
+            )
+
+    guild, state = _make_privileged_guild(loop, chunker, member_count=2)
+    session.client.get_guild = lambda gid: guild if gid == guild.id else None
+    monkeypatch.setattr(lookups, "_MEMBER_TIMEOUT", 0.02)
+
+    first = await call("list_members", guild_id="1")
+    assert not first["complete"] and "timed out" in first["warning"]
+    assert first["matched"] == 1
+    assert guild.id not in state._chunk_requests
+
+    second = await call("list_members", guild_id="1")
+    assert len(sent_nonces) == 2 and sent_nonces[0] != sent_nonces[1]
+    assert second["complete"] and second["source"] == "fetch"
+    assert [m["id"] for m in second["members"]] == ["2", "3"]
+    assert guild.id not in state._chunk_requests
+
+
+@pytest.mark.parametrize("wait_mode", ["wait", "future"])
+async def test_privileged_fetch_timeout_preserves_other_callers_request_state(
+    session, monkeypatch, wait_mode
+):
+    loop = asyncio.get_running_loop()
+    sent_nonces = []
+    chunker_called = asyncio.Event()
+
+    async def chunker(guild_ids, *, nonce, **_kwargs):
+        sent_nonces.append(nonce)
+        chunker_called.set()
+
+    guild, state = _make_privileged_guild(loop, chunker, member_count=2)
+    session.client.get_guild = lambda gid: guild if gid == guild.id else None
+    monkeypatch.setattr(lookups, "_MEMBER_TIMEOUT", 0.02)
+
+    if wait_mode == "wait":
+        other = asyncio.create_task(guild.fetch_members(cache=False))
+        await chunker_called.wait()
+        await asyncio.sleep(0)
+    else:
+        other = await state.scrape_guild(guild, wait=False, cache=False)
+
+    active_request = state._chunk_requests[guild.id]
+    timed_out = await call("list_members", guild_id="1")
+    assert not timed_out["complete"] and "timed out" in timed_out["warning"]
+    assert state._chunk_requests.get(guild.id) is active_request
+    assert len(sent_nonces) == 1
+    assert not other.done()
+
+    delivered = [member(2, "Two"), member(3, "Three")]
+    state.process_chunk_requests(guild.id, sent_nonces[0], delivered, True)
+    assert [m.id for m in await other] == [2, 3]
+    assert guild.id not in state._chunk_requests
+
+
+async def test_outer_timeout_retires_abandoned_chunk_request(session, monkeypatch):
+    loop = asyncio.get_running_loop()
+    sent_nonces = []
+
+    async def chunker(guild_ids, *, nonce, **_kwargs):
+        sent_nonces.append(nonce)
+        if len(sent_nonces) == 2:
+            loop.call_soon(
+                state.process_chunk_requests, guild.id, nonce, [member(2, "Two")], True
+            )
+
+    guild, state = _make_privileged_guild(loop, chunker, member_count=1)
+    session.client.get_guild = lambda gid: guild if gid == guild.id else None
+    monkeypatch.setattr(lookups, "_TIMEOUT", 0.02)
+    monkeypatch.setattr(lookups, "_MEMBER_TIMEOUT", 10)
+
+    (first,) = await lookups.list_members({"guild_id": "1"})
+    assert "timed out" in first.text
+    assert guild.id not in state._chunk_requests
+
+    monkeypatch.setattr(lookups, "_TIMEOUT", 30)
+    second = await call("list_members", guild_id="1")
+    assert len(sent_nonces) == 2
+    assert second["complete"] and second["source"] == "fetch"
+
+
+async def test_chunker_send_error_retires_abandoned_chunk_request(session):
+    loop = asyncio.get_running_loop()
+    sent_nonces = []
+
+    async def chunker(guild_ids, *, nonce, **_kwargs):
+        sent_nonces.append(nonce)
+        if len(sent_nonces) == 1:
+            raise discord.ClientException("secret send failure")
+        loop.call_soon(
+            state.process_chunk_requests, guild.id, nonce, [member(2, "Two")], True
+        )
+
+    guild, state = _make_privileged_guild(loop, chunker, member_count=1)
+    session.client.get_guild = lambda gid: guild if gid == guild.id else None
+
+    first = await call("list_members", guild_id="1")
+    assert not first["complete"] and "secret" not in first["warning"]
+    assert guild.id not in state._chunk_requests
+
+    second = await call("list_members", guild_id="1")
+    assert len(sent_nonces) == 2
+    assert second["complete"] and second["source"] == "fetch"
+
+
+async def test_privileged_fetch_checks_permissions_after_hydrating_guild_me(session):
+    loop = asyncio.get_running_loop()
+
+    async def chunker(guild_ids, *, nonce, **_kwargs):
+        loop.call_soon(
+            state.process_chunk_requests, guild.id, nonce, [member(2, "Two")], True
+        )
+
+    guild, state = _make_privileged_guild(loop, chunker, member_count=1, me=None)
+
+    async def hydrate_me(**_kwargs):
+        guild.me = NS(guild_permissions=discord.Permissions(manage_roles=True))
+        return [guild.me]
+
+    guild._query_hook = hydrate_me
+    session.client.get_guild = lambda gid: guild if gid == guild.id else None
+
+    result = await call("list_members", guild_id="1")
+    assert result["complete"] and result["source"] == "fetch"
+    assert [m["id"] for m in result["members"]] == ["2"]
+
+
+async def test_pinned_message_without_author_serializes_cleanly(session):
+    async def pins(*, limit):
+        yield NS(
+            id=10,
+            author=None,
+            content="system pin",
+            created_at=member(2).created_at,
+            pinned_at=None,
+            attachments=[],
+            embeds=[],
+        )
+
+    session.client.get_channel = lambda _cid: NS(pins=pins)
+    result = await call("get_pinned_messages", channel_id="3", limit=5)
+    (pin,) = result["messages"]
+    assert pin["author"] == "Unknown"
+    assert pin["author_id"] is None
+    assert pin["pinned_at"] is None

@@ -1,6 +1,7 @@
 """Read-only lookups using the signed-in Discord session."""
 
 import asyncio
+import contextlib
 import json
 import re
 from collections.abc import Awaitable, Callable
@@ -113,6 +114,78 @@ def _member_data(member: discord.Member) -> dict:
     }
 
 
+async def _retire_abandoned_chunk_request(
+    task: asyncio.Task[list[discord.Member]],
+    chunk_requests: object,
+    guild_id: int,
+    pre_existing: object,
+) -> None:
+    abandoned = (
+        chunk_requests.get(guild_id) if isinstance(chunk_requests, dict) else None
+    )
+    raw_waiters = (
+        getattr(abandoned, "waiters", None) if abandoned is not None else None
+    )
+    waiters_before = tuple(raw_waiters) if isinstance(raw_waiters, list) else None
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
+    if (
+        abandoned is None
+        or waiters_before is None
+        or not isinstance(chunk_requests, dict)
+        or chunk_requests.get(guild_id) is not abandoned
+        or not getattr(abandoned, "oneshot", True)
+    ):
+        return
+    current_waiters = getattr(abandoned, "waiters", None)
+    if not isinstance(current_waiters, list):
+        return
+    if any(not waiter.done() for waiter in current_waiters):
+        return
+    remaining_ids = {id(waiter) for waiter in current_waiters}
+    removed_waiter = any(id(waiter) not in remaining_ids for waiter in waiters_before)
+    if removed_waiter or (abandoned is not pre_existing and not waiters_before):
+        chunk_requests.pop(guild_id, None)
+
+
+async def _fetch_guild_members(guild: discord.Guild) -> list[discord.Member]:
+    # discord.py-self 2.1 registers privileged guild member requests under
+    # ConnectionState._chunk_requests[guild.id] and only clears them when a
+    # final chunk arrives. Retire an abandoned entry on timeout, cancel, or
+    # send failure so retries can issue a fresh request while preserving any
+    # entry still awaited by other callers.
+    state = getattr(guild, "_state", None)
+    chunk_requests = getattr(state, "_chunk_requests", None)
+    pre_existing = (
+        chunk_requests.get(guild.id) if isinstance(chunk_requests, dict) else None
+    )
+    task = asyncio.create_task(guild.fetch_members(cache=False))
+    try:
+        if _MEMBER_TIMEOUT <= 0:
+            await _retire_abandoned_chunk_request(
+                task, chunk_requests, guild.id, pre_existing
+            )
+            raise asyncio.TimeoutError
+        done, _ = await asyncio.wait({task}, timeout=_MEMBER_TIMEOUT)
+        if task in done:
+            if task.cancelled() or task.exception() is not None:
+                await _retire_abandoned_chunk_request(
+                    task, chunk_requests, guild.id, pre_existing
+                )
+            return task.result()
+        await _retire_abandoned_chunk_request(
+            task, chunk_requests, guild.id, pre_existing
+        )
+        raise asyncio.TimeoutError
+    except asyncio.CancelledError:
+        await _retire_abandoned_chunk_request(
+            task, chunk_requests, guild.id, pre_existing
+        )
+        raise
+
+
 async def _snapshot(
     guild: discord.Guild, query: str
 ) -> tuple[dict[int, discord.Member], str, str | None]:
@@ -135,19 +208,22 @@ async def _snapshot(
                 "Discord prefix queries return at most 100 matches. Other members may be missing.",
             )
 
-        # discord.py-self 2.1 selects a full gateway request only with these permissions.
-        me = guild.me
-        permissions = me.guild_permissions if me else None
-        full_request = permissions and (
+        fetched = await _fetch_guild_members(guild)
+    except (discord.DiscordException, asyncio.TimeoutError) as exc:
+        return members, "cache", f"{_error(exc)} Only cached members are available."
+
+    # discord.py-self 2.1 selects a full gateway request only with these permissions;
+    # inspect guild.me after fetch_members because scrape_guild hydrates it first.
+    me = guild.me
+    permissions = me.guild_permissions if me else None
+    full_request = bool(
+        permissions
+        and (
             permissions.kick_members
             or permissions.ban_members
             or permissions.manage_roles
         )
-        fetched = await asyncio.wait_for(
-            guild.fetch_members(cache=False), timeout=_MEMBER_TIMEOUT
-        )
-    except (discord.DiscordException, asyncio.TimeoutError) as exc:
-        return members, "cache", f"{_error(exc)} Only cached members are available."
+    )
 
     fresh = {member.id: member for member in fetched}
     if full_request and len(fresh) == guild.member_count:
@@ -299,7 +375,7 @@ async def get_pinned_messages(arguments: dict) -> dict:
     async for message in channel.pins(limit=limit):
         data = serialize_message(message)
         data["id"] = str(message.id)
-        data["author_id"] = str(message.author.id)
+        data["author_id"] = str(message.author.id) if message.author else None
         data["pinned_at"] = message.pinned_at.isoformat() if message.pinned_at else None
         data["embeds"] = [format_embed(embed) for embed in message.embeds]
         if data["reply_to"] is not None:
