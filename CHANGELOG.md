@@ -1,3 +1,10 @@
+# [1.10.0](https://github.com/Microck/discord.py-self-mcp/compare/v1.9.1...v1.10.0) (2026-12-13)
+
+
+### Features
+
+* add member listing, search, user profiles and pinned messages ([#53](https://github.com/Microck/discord.py-self-mcp/pull/53)) ([bba87b2](https://github.com/Microck/discord.py-self-mcp/commit/bba87b2b8212b0c3381dfdc061726f9b57a3018f))
+
 ## [1.9.1](https://github.com/Microck/discord.py-self-mcp/compare/v1.9.0...v1.9.1) (2026-12-10)
 
 ### Bug Fixes
