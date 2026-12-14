@@ -1033,3 +1033,26 @@ async def test_submit_modal_values_must_be_an_object():
         {"custom_id": "auth_profile:ABC", "values": "nope"}
     )
     assert "values must be an object" in result[0].text
+
+
+async def test_select_menu_explicit_zero_does_not_choose_later_menu(monkeypatch):
+    class Menu(discord.SelectMenu):
+        def __init__(self):
+            self.options = []
+            self.chosen = False
+
+        async def choose(self, *options):
+            self.chosen = True
+
+    menu = Menu()
+    message = FakeMessage(FakeActionRow(FakeButton("button")), FakeActionRow(menu))
+    channel = FakeMessageChannel(message=message)
+    monkeypatch.setattr(interactions, "client", FakeModalClient(channel=channel))
+    args = {"channel_id": "1", "message_id": "2", "values": ["a"]}
+
+    response = await interactions.select_menu({**args, "row": 0, "column": 0})
+    assert response[0].text == "Menu not found"
+    assert not menu.chosen
+
+    await interactions.select_menu(args)
+    assert menu.chosen

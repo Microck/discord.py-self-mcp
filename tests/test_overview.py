@@ -224,3 +224,8 @@ async def test_list_channels_supports_bulk_summary_mode(monkeypatch):
             }
         ]
     }
+
+
+async def test_list_channels_missing_guild_arguments():
+    response = await channels.list_channels({})
+    assert response[0].text == "guild_id or guild_ids is required"

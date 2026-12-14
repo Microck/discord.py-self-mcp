@@ -981,7 +981,7 @@ async def select_menu(arguments: dict):
                             arguments.get("row") == row_idx
                             and arguments.get("column") == col_idx
                         )
-                        or (not custom_id and not arguments.get("row"))
+                        or (not custom_id and arguments.get("row") is None)
                     ):  # Default to first menu if no specifier
                         selected_options = []
                         if component.options:

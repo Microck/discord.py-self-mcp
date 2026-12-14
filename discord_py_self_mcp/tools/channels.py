@@ -92,8 +92,8 @@ async def list_channels(arguments: dict):
     try:
         raw_guild_ids = arguments.get("guild_ids")
         legacy_single = raw_guild_ids is None
-        if legacy_single:
-            raw_guild_ids = [arguments.get("guild_id")]
+        if legacy_single and arguments.get("guild_id") is not None:
+            raw_guild_ids = [arguments["guild_id"]]
         if not isinstance(raw_guild_ids, list) or not raw_guild_ids:
             return [TextContent(type="text", text="guild_id or guild_ids is required")]
         if len(raw_guild_ids) > 100:
