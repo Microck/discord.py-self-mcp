@@ -59,3 +59,14 @@ def test_get_stats_drops_stale_timestamps(monkeypatch):
 
     assert stats["messages_last_minute"] == 1
     assert stats["actions_last_minute"] == 1
+
+
+async def test_invalid_status_preserves_action_budget(monkeypatch):
+    from discord_py_self_mcp import tool_utils
+    from discord_py_self_mcp.tools import presence
+
+    limiter = RateLimiter(RateLimitConfig(enabled=True))
+    monkeypatch.setattr(tool_utils, "rate_limiter", limiter)
+    response = await presence.set_status({"status": "busy"})
+    assert not limiter._action_timestamps
+    assert "Invalid status" in response[0].text

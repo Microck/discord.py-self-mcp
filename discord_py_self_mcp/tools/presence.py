@@ -25,9 +25,12 @@ async def set_status(arguments: dict):
             "dnd": discord.Status.dnd,
             "invisible": discord.Status.invisible
         }
-        
+        status = status_map.get(status_str)
+        if status is None:
+            return [TextContent(type="text", text=f"Invalid status. Expected one of: {', '.join(status_map)}")]
+
         await apply_rate_limit("action")
-        await client.change_presence(status=status_map[status_str])
+        await client.change_presence(status=status)
         return [TextContent(type="text", text=f"Status set to {status_str}")]
     except Exception as e:
         return [TextContent(type="text", text=f"Error setting status: {str(e)}")]

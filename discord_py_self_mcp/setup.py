@@ -3,7 +3,7 @@ import json
 import os
 import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from discord_py_self_mcp.logging_utils import mask_secret
@@ -139,7 +139,7 @@ def _backup_file(path_str: str) -> str | None:
     p = Path(path_str)
     if not p.exists():
         return None
-    stamp = datetime.utcnow().isoformat().replace(":", "-").replace(".", "-")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")
     backup = p.with_name(p.name + f".bak.{stamp}")
     shutil.copyfile(p, backup)
     os.chmod(backup, 0o600)
