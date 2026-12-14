@@ -1,3 +1,14 @@
+## [1.10.1](https://github.com/Microck/discord.py-self-mcp/compare/v1.10.0...v1.10.1) (2026-12-14)
+
+### Bug Fixes
+
+* Respect row 0 in `select_menu` so a missing menu cannot trigger a selection in a later row.
+* Tell callers which guild arguments `list_channels` needs when neither is supplied.
+* Reject unknown statuses before they consume an action slot.
+* Avoid a Python 3.12 deprecation warning when setup creates a backup.
+
+[#56](https://github.com/Microck/discord.py-self-mcp/pull/56)
+
 # [1.10.0](https://github.com/Microck/discord.py-self-mcp/compare/v1.9.1...v1.10.0) (2026-12-13)
 
 
